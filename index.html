@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="android-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#02C874">
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icons/icon-192x192.png">
+  <title>Voice 1V1 Indo 🇮🇩</title>
+  <link rel="stylesheet" href="css/style.css">
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.2/dist/peerjs.min.js"></script>
+  <script src="css/theme_loader.js"></script>
+  <script src="js/gift_loader.js"></script>
+</head>
+<body>
+  <div id="app">
+    <div class="header">
+      <div class="timer" id="timer">00:00</div>
+      <div class="status" id="status">Tunggu pasangan</div>
+    </div>
+
+    <div class="main">
+      <button class="match-btn" id="matchBtn" onclick="window.app.joinMatch()">Cocokkan Pasangan 🎙️</button>
+      <div class="chat-box" id="chatBox">
+        <div class="chat-item chat-ai" id="chatList">
+          <div class="chat-name">System</div>
+          <div class="chat-msg">Tekan tombol cocokkan untuk mulai ngobrol! 🇮🇩</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="gift-bar">
+      <!-- 动态加载礼物 -->
+    </div>
+
+    <div class="footer">
+      <div class="mic-status" id="micStatus">🎤</div>
+      <button class="hangup-btn" id="hangupBtn" onclick="window.app.hangupCall()">📞</button>
+    </div>
+  </div>
+
+  <script>
+    // 注册Service Worker
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('/sw.js')
+          .then((registration) => {
+            console.log('SW registered: ', registration);
+          })
+          .catch((registrationError) => {
+            console.log('SW registration failed: ', registrationError);
+          });
+      });
+    }
+
+    // 主应用类
+    class VoiceApp {
+        constructor() {
+            this.themeLoader = new ThemeLoader();
+            this.giftLoader = new GiftLoader();
+            this.localStream = null;
+            this.peer = null;
+            this.currentRoomId = '';
+            this.isMatched = false;
+            this.isAI = false;
+            this.timerInterval = null;
+            this.leftTime = 180;
+            
+            // 配置
+            this.SERVER_IP = 'localhost';
+            this.socket = io(`http://${this.SERVER_IP}:3000`);
+            
+            this.init();
+        }
+
+        init() {
+            window.onload = () => this.initMicrophone();
+            this.setupSocketListeners();
+        }
+
+        initMicrophone() {
+            navigator.mediaDevices.getUserMedia({ 
+                audio: true, 
+                video: false
+            }).then(stream => {
+                this.localStream = stream;
+                document.getElementById('micStatus').innerText = '🎤 Aktif';
+            }).catch(err => {
+                this.showTips('Harap izinkan izin mikrofon! 🎤');
+                document.getElementById('matchBtn').disabled = true;
+                document.getElementById('micStatus').innerText = '🎤 Nonaktif';
+            });
+        }
+
+        joinMatch() {
+            if (!this.localStream) {
+                this.showTips('Mikrofon tidak aktif! 🎤');
+                return;
+            }
+            this.socket.emit('join_match');
+            document.getElementById('matchBtn').disabled = true;
+            document.getElementById('matchBtn').innerText = 'Mencocokkan... 🕒';
+            document.getElementById('status').innerText = 'Mencocokkan pasangan';
+        }
+
+        sendGift(giftId) {
+            if (!this.isMatched || !this.currentRoomId) {
+                this.showTips('Belum cocokkan pasangan! 🎙️');
+                return;
+            }
+            this.socket.emit('send_gift', { roomId: this.currentRoomId, giftId });
+            const gift = this.giftLoader.getGiftById(giftId);
+            if (gift) {
+                this.addChatMsg('Kamu', `Mengirim ${gift.message}`, 'user');
+            }
+        }
+
+        hangupCall() {
+            if (this.currentRoomId) this.socket.emit('hangup', this.currentRoomId);
+            clearInterval(this.timerInterval);
+            if (this.localStream) this.localStream.getTracks().forEach(track => track.stop());
+            if (this.peer) this.peer.destroy();
+            
+            this.isMatched = false;
+            this.currentRoomId = '';
+            this.leftTime = 180;
+            document.getElementById('timer').innerText = '00:00';
+            document.getElementById('status').innerText = 'Tunggu pasangan';
+            document.getElementById('matchBtn').style.display = 'block';
+            document.getElementById('matchBtn').disabled = false;
+            document.getElementById('matchBtn').innerText = 'Cocokkan Pasangan 🎙️';
+            document.getElementById('chatBox').classList.remove('show');
+            document.getElementById('hangupBtn').classList.remove('show');
+            document.getElementById('chatList').innerHTML = '<div class="chat-name">System</div><div class="chat-msg">Tekan tombol cocokkan untuk mulai ngobrol! 🇮🇩</div>';
+        }
+
+        setupSocketListeners() {
+            this.socket.on('match_success', (data) => {
+                this.isMatched = true;
+                this.isAI = data.isAI;
+                this.currentRoomId = data.roomId;
+                document.getElementById('matchBtn').style.display = 'none';
+                document.getElementById('chatBox').classList.add('show');
+                document.getElementById('hangupBtn').classList.add('show');
+                document.getElementById('status').innerText = 'Berbicara 🎙️';
+                this.showTips(data.msg);
+                this.startTimer();
+                if (this.isAI) {
+                    this.socket.emit('ai_interact', this.currentRoomId);
+                    this.addChatMsg('AI Partner', data.msg, 'ai');
+                }
+                setInterval(() => {
+                    this.socket.emit('query_time', this.currentRoomId);
+                }, 1000);
+            });
+
+            this.socket.on('ai_msg', (data) => {
+                this.addChatMsg(data.from, data.msg, 'ai');
+            });
+
+            this.socket.on('receive_gift', (data) => {
+                this.addChatMsg(data.from, `${data.gift.msg} | ${data.gift.price} IDR`, data.from === this.socket.id ? 'user' : 'ai');
+                this.showTips(`Berhasil ${data.gift.msg}! Waktu diperpanjang 30 menit 🎁`);
+            });
+
+            this.socket.on('time_over', (data) => {
+                this.showTips(data.msg);
+                document.getElementById('micStatus').innerText = '🎤 Terkunci';
+                if (this.localStream) this.localStream.getTracks().forEach(track => track.enabled = false);
+            });
+
+            this.socket.on('partner_hangup', (data) => {
+                this.showTips(data.msg);
+                this.hangupCall();
+            });
+        }
+
+        startTimer() {
+            let seconds = 0;
+            this.timerInterval = setInterval(() => {
+                seconds++;
+                const m = String(Math.floor(seconds / 60)).padStart(2, '0');
+                const s = String(seconds % 60).padStart(2, '0');
+                document.getElementById('timer').innerText = `${m}:${s}`;
+            }, 1000);
+        }
+
+        addChatMsg(name, msg, type) {
+            const chatList = document.getElementById('chatList');
+            const chatItem = document.createElement('div');
+            chatItem.className = `chat-item chat-${type}`;
+            chatItem.innerHTML = `<div class="chat-name">${name}</div><div class="chat-msg">${msg}</div>`;
+            chatList.appendChild(chatItem);
+            document.getElementById('chatBox').scrollTop = document.getElementById('chatBox').scrollHeight;
+        }
+
+        showTips(msg) {
+            const modal = document.createElement('div');
+            modal.className = 'tips-modal';
+            modal.innerText = msg;
+            document.body.appendChild(modal);
+            setTimeout(() => document.body.removeChild(modal), 3000);
+        }
+    }
+
+    // 初始化应用
+    window.app = new VoiceApp();
+  </script>
+</body>
+</html>
